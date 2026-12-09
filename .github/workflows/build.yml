@@ -57,8 +57,27 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # ubuntu-latest already ships with the Android SDK, so we do NOT use
+      # android-actions/setup-android (its sdkmanager step was failing with exit code 1).
+      - name: Prepare Android SDK (preinstalled, accept licenses, retry on network errors)
+        shell: bash
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKM="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          echo "Using sdkmanager: $SDKM"
+          yes | "$SDKM" --sdk_root="$SDK" --licenses > /dev/null || true
+          for pkg in "platforms;android-34" "build-tools;34.0.0"; do
+            if [ -d "$SDK/${pkg//;//}" ]; then
+              echo "Already installed: $pkg"
+            else
+              for i in 1 2 3; do
+                "$SDKM" --sdk_root="$SDK" "$pkg" && break
+                echo "Retry $i for $pkg..."; sleep 5
+              done
+            fi
+          done
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -88,3 +107,4 @@ jobs:
           name: Day Planner - build ${{ github.run_number }}
           body: Install DayPlanner.apk on your phone (allow "Install unknown apps" for your browser/file manager).
           files: out/DayPlanner.apk
+
