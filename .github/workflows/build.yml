@@ -1,0 +1,90 @@
+name: Build APK
+
+# Runs automatically every time something is pushed/uploaded to the repository.
+# Works in both cases:
+#   1) the project files are uploaded directly (settings.gradle is in the repo), or
+#   2) the project .zip file itself is uploaded (it is unzipped here automatically).
+on:
+  push:
+    branches: [ '**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Locate project (unzip if a zip was uploaded)
+        id: proj
+        shell: bash
+        run: |
+          set -u
+          find_project() {
+            # shallowest settings.gradle wins
+            find . -name 'settings.gradle' -not -path './.git/*' -not -path './_src/*/build/*' \
+              | awk '{ print gsub("/","/") " " $0 }' | sort -n | head -n 1 | cut -d' ' -f2-
+          }
+          found="$(find_project)"
+          if [ -z "$found" ]; then
+            echo "No settings.gradle in the repo - looking for a .zip file..."
+            mkdir -p _src
+            n=0
+            while IFS= read -r z; do
+              n=$((n+1))
+              echo "Unzipping: $z"
+              mkdir -p "_src/$n"
+              unzip -q -o "$z" -d "_src/$n" || [ $? -eq 1 ]
+            done < <(find . -maxdepth 3 -iname '*.zip' -not -path './.git/*' -not -path './_src/*')
+            found="$(find_project)"
+          fi
+          if [ -z "$found" ]; then
+            echo "::error::Could not find the project. Upload the Day Planner .zip (or its extracted files) to the repository root."
+            ls -R . | head -n 80
+            exit 1
+          fi
+          dir="$(dirname "$found")"
+          echo "Project directory: $dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          cp "${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk" out/DayPlanner.apk
+          ls -l out
+
+      - name: Upload APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DayPlanner-APK
+          path: out/DayPlanner.apk
+
+      - name: Publish APK in Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Day Planner - build ${{ github.run_number }}
+          body: Install DayPlanner.apk on your phone (allow "Install unknown apps" for your browser/file manager).
+          files: out/DayPlanner.apk
